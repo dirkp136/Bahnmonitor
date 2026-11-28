@@ -74,6 +74,13 @@ h2{font-size:17px;font-weight:600;margin:16px 0 8px}
 .hit{display:flex;justify-content:space-between;gap:10px;width:100%;min-height:44px;text-align:left;background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:8px 12px;font:inherit;cursor:pointer}
 .hit small{color:var(--muted);white-space:nowrap}
 .hint{font-size:13px;color:var(--muted);margin:6px 0 2px}
+.leaflet-popup-content-wrapper,.leaflet-popup-tip{background:var(--card);color:var(--ink);border-radius:12px}
+.leaflet-popup-content{margin:12px 14px;font:15px/1.4 "Hanken Grotesk",system-ui,sans-serif;min-width:220px}
+.pp-h{display:flex;align-items:center;gap:6px;font-weight:600;font-size:16px}
+.pp-s{color:var(--muted);font-size:14px;margin:4px 0 6px}
+.pp-l{list-style:none;margin:0;padding:0}
+.pp-l li{display:flex;justify-content:space-between;gap:12px;padding:2px 0;font-size:14px}
+.pp-l li.end{font-weight:600;border-top:1px solid var(--line);margin-top:4px;padding-top:6px}
 footer{font-size:13px;color:var(--muted);padding:8px max(4vw,14px) 28px;max-width:900px;margin:0 auto}
 footer a{color:inherit}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
@@ -233,9 +240,12 @@ function placeVehicles(again) {
     const me = mine.has(v.id), html = esc(v.name) + (delay > 0 ? ' +' + delay : '');
     let m = markers.get(v.id);
     const icon = () => L.divIcon({ className: '', html: `<div class="veh${me ? ' me' : ''}" style="background:${colorOf(v.name)};color:${state.text[v.name] || '#fff'}">${html}</div>`, iconSize: null, iconAnchor: [me ? 22 : 16, me ? 14 : 11] });
-    if (!m) { m = L.marker(pos, { icon: icon(), zIndexOffset: me ? 1000 : 0 }).addTo(vehLayer); m._key = html + me; markers.set(v.id, m) }
+    if (!m) {
+      m = L.marker(pos, { icon: icon(), zIndexOffset: me ? 1000 : 0, keyboard: true, title: v.name }).addTo(vehLayer); m._key = html + me; markers.set(v.id, m);
+      m.bindPopup('<div class="pp-s">lädt …</div>', { maxWidth: 300, autoPanPadding: [20, 20] });
+      m.on('popupopen', () => fillPopup(m, v.id));
+    }
     else { m.setLatLng(pos); if (m._key !== html + me) { m.setIcon(icon()); m.setZIndexOffset(me ? 1000 : 0); m._key = html + me } }
-    m.bindTooltip(`${esc(v.name)} → ${esc(short(v.headTo))}${delay > 0 ? ` · +${delay} min` : ''}${v.rt ? '' : ' · Fahrplan'}`);
   }
   const td = state.trip?.data;
   if (td && mine.has(td.tripId) && !seen.has(td.tripId)) {
@@ -304,6 +314,41 @@ async function loadTrip() {
   renderFollow(); placeVehicles();
 }
 
+// ---- trip status shared by popup and follow panel ----
+function tripState(l) {
+  const now = Date.now(), stops = [l.from, ...(l.intermediateStops || []), l.to];
+  let last = -1;
+  stops.forEach((s, i) => { if (ms(s.departure || s.arrival) <= now) last = i });
+  const where = last < 0 ? `Abfahrt ${hm(stops[0].departure)} in ${esc(short(stops[0].name))}`
+    : last >= stops.length - 1 ? 'Fahrt beendet'
+    : ms(stops[last].departure) > now || !stops[last].departure ? `steht in ${esc(short(stops[last].name))}`
+    : `zwischen ${esc(short(stops[last].name))} und ${esc(short(stops[last + 1].name))}`;
+  return { stops, last, where };
+}
+const delayTag = (rt, sched) => { const d = delayMin(rt, sched); return d > 0 ? ` <span class="d ${d >= 5 ? 'bad' : 'warn'}">+${d}</span>` : '' };
+
+const tripCache = new Map();
+async function fillPopup(m, tripId) {
+  try {
+    let c = tripCache.get(tripId);
+    if (!c || Date.now() - c.at > LIVE_EVERY) {
+      const d = await api('/trip', { tripId });
+      c = { at: Date.now(), leg: d.legs?.[0] }; tripCache.set(tripId, c);
+    }
+    const l = c.leg; if (!l) throw new Error('leer');
+    const { stops, last, where } = tripState(l);
+    const end = stops[stops.length - 1], mid = stops.slice(last + 1, -1), shown = mid.slice(0, 4), more = mid.length - shown.length;
+    const dNow = last >= 0 ? delayMin(stops[last].departure || stops[last].arrival, stops[last].scheduledDeparture || stops[last].scheduledArrival) : delayMin(stops[0].departure, stops[0].scheduledDeparture);
+    const row = s => `<li><span>${esc(short(s.name))}${s.cancelled ? ' <span class="d bad">entfällt</span>' : ''}${s.track ? ` · Gl. ${esc(s.track)}` : ''}</span><span class="tm">${hm(s.scheduledArrival || s.scheduledDeparture)}${delayTag(s.arrival || s.departure, s.scheduledArrival || s.scheduledDeparture)}</span></li>`;
+    m.setPopupContent(`<div class="pp-h">${pill(l.routeShortName, l.routeColor, l.routeTextColor)} <span>→ ${esc(short(l.headsign || end.name))}</span></div>
+      <div class="pp-s">${where} · ${!l.realTime ? 'nur Fahrplan' : dNow > 0 ? `<span class="d ${dNow >= 5 ? 'bad' : 'warn'}">+${dNow} min</span>` : '<span class="d ok">pünktlich</span>'}${l.cancelled ? ' · <span class="d bad">fällt aus</span>' : ''}</div>
+      <ul class="pp-l">${shown.map(row).join('')}
+        ${more > 0 ? `<li class="hint">… ${more} weitere ${more === 1 ? 'Halt' : 'Halte'}</li>` : ''}
+        <li class="end"><span>${esc(short(end.name))}</span><span class="tm">${hm(end.scheduledArrival)}${delayTag(end.arrival, end.scheduledArrival)}</span></li></ul>
+      ${l.tripShortName ? `<div class="pp-s" style="margin:6px 0 0">Zugnr. ${esc(l.tripShortName)} · ${esc(l.agencyName || '')}</div>` : ''}`);
+  } catch (e) { m.setPopupContent('<div class="pp-s">Keine Fahrtdetails verfügbar.</div>') }
+}
+
 // ---- rendering ----
 function renderList() {
   const el = $('#list');
@@ -336,7 +381,7 @@ function renderFollow() {
   box.hidden = false;
   if (t.error || !t.data) { box.innerHTML = `<div class="follow"><div class="msg err">Fahrtverlauf nicht verfügbar.</div></div>`; return }
   const l = t.data, now = Date.now();
-  const all = [l.from, ...(l.intermediateStops || []), l.to];
+  const { stops: all } = tripState(l);
   const myFrom = t.leg.from.stopId, myTo = t.leg.to.stopId;
   const i0 = all.findIndex(s => s.stopId === myFrom), i1 = all.findIndex(s => s.stopId === myTo);
   const stops = (i0 >= 0 && i1 > i0) ? all.slice(i0, i1 + 1) : all;
