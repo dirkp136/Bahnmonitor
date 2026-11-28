@@ -81,6 +81,20 @@ h2{font-size:17px;font-weight:600;margin:16px 0 8px}
 .pp-l{list-style:none;margin:0;padding:0}
 .pp-l li{display:flex;justify-content:space-between;gap:12px;padding:2px 0;font-size:14px}
 .pp-l li.end{font-weight:600;border-top:1px solid var(--line);margin-top:4px;padding-top:6px}
+.filter{max-width:900px;margin:0 auto;padding:10px max(4vw,14px) 0}
+.filter summary{cursor:pointer;font-weight:600;font-size:16px;min-height:44px;display:flex;align-items:center;gap:8px;list-style:none}
+.filter summary::-webkit-details-marker{display:none}
+.filter summary::after{content:"";width:8px;height:8px;border-right:2px solid var(--muted);border-bottom:2px solid var(--muted);transform:rotate(45deg);margin-left:4px}
+.filter[open] summary::after{transform:rotate(-135deg)}
+.filter summary small{font-weight:400;color:var(--muted);font-size:14px}
+.fgrp{margin:8px 0 10px}
+.fgrp h3{font-size:14px;font-weight:600;color:var(--muted);margin:0 0 6px;display:flex;gap:8px;align-items:center}
+.fgrp h3 button{font:inherit;font-size:13px;color:var(--acc);background:none;border:0;cursor:pointer;padding:4px}
+.lc{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:999px;min-height:36px;padding:0 10px 0 6px;margin:0 4px 6px 0;font:inherit;font-size:14px;cursor:pointer}
+.lc i{font-style:normal;font-weight:600;font-size:12px;border-radius:6px;padding:1px 6px;color:#fff}
+.lc small{color:var(--muted)}
+.lc[aria-pressed=false]{opacity:.55}.lc[aria-pressed=false] i{background:var(--muted)!important}
+.fact{display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 6px}
 footer{font-size:13px;color:var(--muted);padding:8px max(4vw,14px) 28px;max-width:900px;margin:0 auto}
 footer a{color:inherit}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
@@ -106,6 +120,10 @@ footer a{color:inherit}
   <div class="hits" id="hits"></div>
 </div>
 <div id="map" role="region" aria-label="Live-Karte"></div>
+<details class="filter" id="filter"><summary>Linien auf der Karte <small id="fcount"></small></summary>
+  <div class="fact"><button class="chip" data-f="auto">Meine Linien</button><button class="chip" data-f="all">Alle</button><button class="chip" data-f="none">Keine</button></div>
+  <div id="fbody"></div>
+</details>
 <main class="wrap">
   <section id="followBox" hidden></section>
   <h2>Nächste Verbindungen</h2>
@@ -129,8 +147,10 @@ const STOPS = {
   hbf: { id: 'de-DELFI_de:06412:10', name: 'Frankfurt Hbf', lat: 50.106293, lon: 8.661961 },
 };
 const QUICK = [['fd', 'esb'], ['fd', 'hbf']];    // shortcuts, the swap button covers the way back
-const MAP_LINES = ['S3', 'S4', 'S5', 'RB15'];   // always shown on the map, plus lines from current connections
-const PLAN_EVERY = 120e3, LIVE_EVERY = 30e3;   // /plan is the expensive endpoint, keep it rare
+const MAP_LINES = ['S3', 'S4', 'S5', 'RB15'];   // "Meine Linien": these plus lines from current connections
+const MAX_AREA = 0.3;                            // deg² of map view; larger views are not loaded (≈1 MB per request)
+const CATS = ['S-Bahn', 'Regionalzüge', 'Fernverkehr', 'U-Bahn', 'Straßenbahn'];
+const PLAN_EVERY = 120e3, LIVE_EVERY = 30e3, MAP_EVERY = 60e3;   // map data ≈ 250 KB per load, positions are interpolated in between   // /plan is the expensive endpoint, keep it rare
 const FALLBACK_COLORS = { S3: '#00a9a4', S4: '#e2001a', S5: '#95542a', RB15: '#7a7a7a' };
 
 // ---- helpers ----
@@ -185,7 +205,7 @@ function along({ pts, cum }, f) {
 const state = {
   from: store.get('from', null) || (new Date().getHours() < 13 ? STOPS.fd : STOPS.esb),
   to: store.get('to', null) || (new Date().getHours() < 13 ? STOPS.esb : STOPS.fd),
-  slot: null, recent: store.get('recent', []),
+  slot: null, recent: store.get('recent', []), lineSel: store.get('lineSel', null), allVeh: [], tooWide: false,
   itins: [], follow: null, vehicles: [], colors: { ...FALLBACK_COLORS }, text: { S4: '#000' }, trip: null, error: '',
 };
 const ends = () => [state.from, state.to];
@@ -221,7 +241,9 @@ function drawFollow() {
 
 function colorOf(name, hex, txt) {
   if (hex && name && !state.colors[name + '!']) { state.colors[name] = '#' + hex; state.colors[name + '!'] = 1; if (txt) state.text[name] = '#' + txt }
-  return state.colors[name] || '#444';
+  if (state.colors[name]) return state.colors[name];
+  let h = 0; for (const c of String(name)) h = (h * 31 + c.charCodeAt(0)) % 360;
+  return `hsl(${h} 55% 38%)`;
 }
 const pill = (name, hex, txt) => `<span class="pill" style="background:${colorOf(name, hex, txt)};color:${state.text[name] || '#fff'}">${esc(name)}</span>`;
 
@@ -239,7 +261,7 @@ function placeVehicles(again) {
     seen.add(v.id);
     const me = mine.has(v.id), html = esc(v.name) + (delay > 0 ? ' +' + delay : '');
     let m = markers.get(v.id);
-    const icon = () => L.divIcon({ className: '', html: `<div class="veh${me ? ' me' : ''}" style="background:${colorOf(v.name)};color:${state.text[v.name] || '#fff'}">${html}</div>`, iconSize: null, iconAnchor: [me ? 22 : 16, me ? 14 : 11] });
+    const icon = () => L.divIcon({ className: '', html: `<div class="veh${me ? ' me' : ''}" style="background:${colorOf(v.key || v.name)};color:${state.text[v.key || v.name] || '#fff'}">${html}</div>`, iconSize: null, iconAnchor: [me ? 22 : 16, me ? 14 : 11] });
     if (!m) {
       m = L.marker(pos, { icon: icon(), zIndexOffset: me ? 1000 : 0, keyboard: true, title: v.name }).addTo(vehLayer); m._key = html + me; markers.set(v.id, m);
       m.bindPopup('<div class="pp-s">lädt …</div>', { maxWidth: 300, autoPanPadding: [20, 20] });
@@ -275,32 +297,74 @@ async function loadPlan() {
       state.follow = state.itins.find(it => it.legs.some(l => l.tripId === key)) || state.follow;
     }
   } catch (e) { state.error = 'Transitous nicht erreichbar (' + e.message + ').' }
-  renderList(); stamp();
+  renderList(); stamp(); if (!state.lineSel) applyFilter();
 }
 
+const catOf = mode => ({ METRO: 'S-Bahn', REGIONAL_RAIL: 'Regionalzüge', REGIONAL_FAST_RAIL: 'Regionalzüge', HIGHSPEED_RAIL: 'Fernverkehr', LONG_DISTANCE: 'Fernverkehr', NIGHT_RAIL: 'Fernverkehr', SUBWAY: 'U-Bahn', TRAM: 'Straßenbahn' }[mode]);
+const keyOf = (cat, name) => cat === 'Fernverkehr' ? String(name).split(' ')[0] : name;
+const autoLines = () => { const l = new Set(MAP_LINES); for (const it of state.itins) for (const g of it.legs) if (g.routeShortName) l.add(g.routeShortName); return l };
+const selected = () => state.lineSel ? new Set(state.lineSel) : autoLines();
+
+let vehSeq = 0;
 async function loadVehicles() {
-  const lines = new Set(MAP_LINES); for (const it of state.itins) for (const l of it.legs) if (l.routeShortName) lines.add(l.routeShortName);
-  if (!lines.size) return;
-  const lat = [], lon = [];
-  for (const it of state.itins) for (const l of it.legs) { lat.push(l.from.lat, l.to.lat); lon.push(l.from.lon, l.to.lon) }
-  for (const k of ends()) { lat.push(k.lat); lon.push(k.lon) }
-  const pad = .03, now = Date.now();
+  const b = map.getBounds().pad(0.15), sw = b.getSouthWest(), ne = b.getNorthEast();
+  state.tooWide = (ne.lat - sw.lat) * (ne.lng - sw.lng) > MAX_AREA;
+  if (state.tooWide) { state.allVeh = []; applyFilter(); return }
+  const now = Date.now(), seq = ++vehSeq;
   try {
     const d = await api('/map/trips', {
-      min: `${Math.min(...lat) - pad},${Math.min(...lon) - pad}`, max: `${Math.max(...lat) + pad},${Math.max(...lon) + pad}`,
-      startTime: new Date(now).toISOString(), endTime: new Date(now + 2 * LIVE_EVERY).toISOString(), zoom: 14,
+      min: `${sw.lat.toFixed(4)},${sw.lng.toFixed(4)}`, max: `${ne.lat.toFixed(4)},${ne.lng.toFixed(4)}`,
+      startTime: new Date(now).toISOString(), endTime: new Date(now + 2 * MAP_EVERY).toISOString(), zoom: Math.round(map.getZoom()),
     });
+    if (seq !== vehSeq) return;
     const by = new Map();
     for (const s of d) {
-      const t = s.trips?.[0]; if (!t || !lines.has(t.routeShortName) || s.mode === 'BUS') continue;
-      const v = by.get(t.tripId) || { id: t.tripId, name: t.routeShortName, segs: [], rt: s.realTime, headTo: s.to.name };
+      const t = s.trips?.[0], cat = catOf(s.mode); if (!t || !cat) continue;
+      const v = by.get(t.tripId) || { id: t.tripId, name: t.routeShortName || '?', key: keyOf(cat, t.routeShortName || '?'), cat, segs: [], rt: s.realTime, headTo: s.to.name };
       v.segs.push({ dep: ms(s.departure), arr: ms(s.arrival), delay: delayMin(s.departure, s.scheduledDeparture), geo: withCum(decode(s.polyline, 5)) });
       v.headTo = s.to.name; by.set(t.tripId, v);
     }
-    state.vehicles = [...by.values()].map(v => (v.segs.sort((a, b) => a.dep - b.dep), v));
-    placeVehicles(); stamp();
+    state.allVeh = [...by.values()].map(v => (v.segs.sort((a, b) => a.dep - b.dep), v));
+    applyFilter(); stamp();
   } catch (e) { /* keep last positions */ }
 }
+
+function applyFilter() {
+  const sel = selected(), mine = new Set((state.follow?.legs || []).map(l => l.tripId).filter(Boolean));
+  state.vehicles = state.allVeh.filter(v => sel.has(v.key) || mine.has(v.id));
+  placeVehicles(); renderFilter();
+}
+
+const natural = (a, b) => a.localeCompare(b, 'de', { numeric: true });
+function renderFilter() {
+  const sel = selected(), groups = new Map();
+  for (const v of state.allVeh) {
+    if (!groups.has(v.cat)) groups.set(v.cat, new Map());
+    const g = groups.get(v.cat); g.set(v.key, (g.get(v.key) || 0) + 1);
+  }
+  const keys = [...groups.values()].flatMap(g => [...g.keys()]), on = keys.filter(k => sel.has(k)).length;
+  $('#fcount').textContent = state.tooWide ? '· für Live-Positionen näher heranzoomen' : `· ${on} von ${keys.length} Linien`;
+  document.querySelectorAll('[data-f]').forEach(b => b.setAttribute('aria-pressed', b.dataset.f === 'auto' ? !state.lineSel : false));
+  if (!$('#filter').open) return;
+  $('#fbody').innerHTML = CATS.filter(c => groups.has(c)).map(c => {
+    const ks = [...groups.get(c).keys()].sort(natural), allOn = ks.every(k => sel.has(k));
+    return `<div class="fgrp"><h3>${esc(c)}<button data-cat="${esc(c)}">${allOn ? 'keine' : 'alle'}</button></h3>${ks.map(k =>
+      `<button class="lc" data-k="${esc(k)}" aria-pressed="${sel.has(k)}"><i style="background:${colorOf(k)};color:${state.text[k] || '#fff'}">${esc(k)}</i><small>${groups.get(c).get(k)}</small></button>`).join('')}</div>`;
+  }).join('') || `<div class="msg">${state.tooWide ? 'Kartenausschnitt zu groß. Zoom näher heran.' : 'Gerade keine Bahnen im Kartenausschnitt.'}</div>`;
+}
+function setSel(set) { state.lineSel = set ? [...set] : null; store.set('lineSel', state.lineSel); applyFilter() }
+$('#filter').addEventListener('toggle', renderFilter);
+$('#filter').addEventListener('click', e => {
+  const f = e.target.closest('[data-f]'), k = e.target.closest('[data-k]'), c = e.target.closest('[data-cat]');
+  if (f) setSel(f.dataset.f === 'auto' ? null : f.dataset.f === 'all' ? new Set(state.allVeh.map(v => v.key)) : new Set());
+  else if (k) { const s = selected(); s.has(k.dataset.k) ? s.delete(k.dataset.k) : s.add(k.dataset.k); setSel(s) }
+  else if (c) {
+    const s = selected(), ks = [...new Set(state.allVeh.filter(v => v.cat === c.dataset.cat).map(v => v.key))];
+    const allOn = ks.every(x => s.has(x)); ks.forEach(x => allOn ? s.delete(x) : s.add(x)); setSel(s);
+  }
+});
+let moveTimer;
+map.on('moveend', () => { clearTimeout(moveTimer); moveTimer = setTimeout(loadVehicles, 600) });
 
 async function loadTrip() {
   const it = state.follow; if (!it) return;
@@ -486,12 +550,13 @@ $('#list').addEventListener('click', e => {
   const it = state.itins[+b.dataset.i];
   const same = state.follow && it.legs.some(l => l.tripId && state.follow.legs.some(m => m.tripId === l.tripId));
   state.follow = same ? null : it; state.trip = null;
-  renderList(); drawFollow(); renderFollow(); placeVehicles();
+  renderList(); drawFollow(); renderFollow(); applyFilter();
   if (state.follow) { loadTrip(); $('#map').scrollIntoView({ behavior: 'smooth' }) } else fitRoute();
 });
 const visible = () => document.visibilityState === 'visible';
 setInterval(() => visible() && loadPlan(), PLAN_EVERY);
-setInterval(() => { if (visible()) { loadVehicles(); loadTrip() } }, LIVE_EVERY);
+setInterval(() => visible() && loadTrip(), LIVE_EVERY);
+setInterval(() => visible() && loadVehicles(), MAP_EVERY);
 setInterval(() => visible() && placeVehicles(), 1000);
 setInterval(() => visible() && renderList(), 30e3);
 document.addEventListener('visibilitychange', () => visible() && refreshAll(false));
