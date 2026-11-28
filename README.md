@@ -50,7 +50,7 @@ On the phone: open the page in Chrome → "Zum Startbildschirm hinzufügen".
 
 ## Configuration
 
-Stops and contact are at the top of the script in `index.html` (`STOPS`, `CONTACT`).
+Home stations, shortcuts, map lines and contact are at the top of the script in `index.html` (`STOPS`, `QUICK`, `MAP_LINES`, `CONTACT`).
 
 ## Transitous usage policy
 

@@ -32,7 +32,6 @@ h1{font-size:22px;font-weight:600;margin:0}
 .seg button{border:0;background:none;color:var(--ink);font:inherit;font-size:15px;height:38px;padding:0 14px;border-radius:7px;cursor:pointer}
 .seg button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
 button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
-.route{font-size:14px;color:var(--muted);padding:0 max(4vw,14px) 8px}
 #map{height:44vh;min-height:280px;border-block:1px solid var(--line)}
 .dark-tiles .leaflet-tile{filter:invert(1) hue-rotate(180deg) brightness(.85) contrast(.9)}
 .veh{display:flex;align-items:center;justify-content:center;font:600 11px/1 "Hanken Grotesk",sans-serif;color:#fff;border-radius:999px;border:2px solid #fff;box-shadow:0 1px 3px rgba(0,0,0,.35);white-space:nowrap;padding:0 5px;height:22px}
@@ -61,6 +60,14 @@ h2{font-size:17px;font-weight:600;margin:16px 0 8px}
 .msg{color:var(--muted);font-size:15px;padding:10px 0}
 .err{color:var(--bad)}
 #searchBox{padding:0 max(4vw,14px) 10px}
+.od{display:grid;grid-template-columns:minmax(0,1fr) 44px minmax(0,1fr);gap:6px;align-items:stretch;width:100%;max-width:620px}
+.slot{display:flex;flex-direction:column;align-items:flex-start;gap:1px;min-height:52px;text-align:left;background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:6px 12px;font:inherit;cursor:pointer}
+.slot small{font-size:13px;color:var(--muted)}.slot span{font-weight:600;font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.slot[aria-expanded=true]{border-color:var(--acc);box-shadow:0 0 0 1px var(--acc)}
+#swap{display:grid;place-items:center;background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:10px;cursor:pointer;padding:0}
+.quick{display:flex;flex-wrap:wrap;gap:6px;width:100%}
+.chip{border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:999px;min-height:36px;padding:0 12px;font:inherit;font-size:14px;cursor:pointer}
+.chip[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
 #q{width:100%;max-width:520px;height:44px;font:inherit;font-size:16px;padding:0 12px;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink)}
 #q:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
 .hits{max-width:520px;margin-top:6px;display:grid;gap:4px}
@@ -78,18 +85,19 @@ footer a{color:inherit}
   <div class="status"><span id="stamp">lädt …</span><button id="refresh" aria-label="Aktualisieren">Aktualisieren</button></div>
 </header>
 <div class="controls">
-  <div class="seg" role="group" aria-label="Richtung">
-    <button data-dir="hin">Hin</button><button data-dir="rueck">Zurück</button>
+  <div class="od">
+    <button class="slot" data-slot="from" aria-expanded="false"><small>Von</small><span id="fromName"></span></button>
+    <button id="swap" aria-label="Start und Ziel tauschen" title="Start und Ziel tauschen">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 4v16M3 8l4-4 4 4M17 20V4M13 16l4 4 4-4"/></svg>
+    </button>
+    <button class="slot" data-slot="to" aria-expanded="false"><small>Nach</small><span id="toName"></span></button>
   </div>
-  <div class="seg" role="group" aria-label="Ziel">
-    <button data-dest="esb">Eschborn Süd</button><button data-dest="hbf">Frankfurt Hbf</button><button data-dest="custom" id="customBtn">Andere …</button>
-  </div>
+  <div class="quick" id="quick"></div>
 </div>
 <div id="searchBox" hidden>
   <input id="q" type="search" placeholder="Haltestelle suchen, z. B. Hauptwache" autocomplete="off" aria-label="Haltestelle suchen">
   <div class="hits" id="hits"></div>
 </div>
-<div class="route" id="routeLabel"></div>
 <div id="map" role="region" aria-label="Live-Karte"></div>
 <main class="wrap">
   <section id="followBox" hidden></section>
@@ -113,6 +121,7 @@ const STOPS = {
   esb: { id: 'de-DELFI_de:06436:2299', name: 'Eschborn Süd', lat: 50.133564, lon: 8.578487 },
   hbf: { id: 'de-DELFI_de:06412:10', name: 'Frankfurt Hbf', lat: 50.106293, lon: 8.661961 },
 };
+const QUICK = [['fd', 'esb'], ['fd', 'hbf']];    // shortcuts, the swap button covers the way back
 const MAP_LINES = ['S3', 'S4', 'S5', 'RB15'];   // always shown on the map, plus lines from current connections
 const PLAN_EVERY = 120e3, LIVE_EVERY = 30e3;   // /plan is the expensive endpoint, keep it rare
 const FALLBACK_COLORS = { S3: '#00a9a4', S4: '#e2001a', S5: '#95542a', RB15: '#7a7a7a' };
@@ -167,14 +176,12 @@ function along({ pts, cum }, f) {
 
 // ---- state ----
 const state = {
-  dir: store.get('dir', new Date().getHours() < 13 ? 'hin' : 'rueck'),
-  dest: store.get('dest', 'esb'),
-  custom: store.get('custom', null), recent: store.get('recent', []),
+  from: store.get('from', null) || (new Date().getHours() < 13 ? STOPS.fd : STOPS.esb),
+  to: store.get('to', null) || (new Date().getHours() < 13 ? STOPS.esb : STOPS.fd),
+  slot: null, recent: store.get('recent', []),
   itins: [], follow: null, vehicles: [], colors: { ...FALLBACK_COLORS }, text: { S4: '#000' }, trip: null, error: '',
 };
-const destStop = () => state.dest === 'custom' ? state.custom : STOPS[state.dest];
-const ends = () => state.dir === 'hin' ? [STOPS.fd, destStop()] : [destStop(), STOPS.fd];
-if (state.dest === 'custom' && !state.custom) state.dest = 'esb';
+const ends = () => [state.from, state.to];
 
 // ---- map ----
 const map = L.map('map', { zoomControl: false, attributionControl: true }).setView([50.17, 8.62], 11);
@@ -187,7 +194,7 @@ const markers = new Map();
 
 function fitRoute() {
   const [a, b] = ends();
-  map.fitBounds(L.latLngBounds([[a.lat, a.lon], [b.lat, b.lon], [50.1246, 8.607]]), { padding: [30, 30] });
+  map.fitBounds(L.latLngBounds([[a.lat, a.lon], [b.lat, b.lon]]), { padding: [40, 40], maxZoom: 14 });
 }
 
 function drawFollow() {
@@ -247,7 +254,7 @@ function placeVehicles(again) {
 // ---- data loading ----
 async function loadPlan() {
   const [a, b] = ends();
-  $('#routeLabel').textContent = `${a.name} → ${b.name}`;
+  if (a.id === b.id) { state.itins = []; state.error = 'Start und Ziel sind gleich.'; renderList(); return }
   try {
     const d = await api('/plan', { fromPlace: a.id, toPlace: b.id, time: new Date().toISOString(), numItineraries: 6 });
     state.itins = (d.itineraries || []).filter(it => ms(it.endTime) > Date.now() - 60e3);
@@ -266,7 +273,7 @@ async function loadVehicles() {
   if (!lines.size) return;
   const lat = [], lon = [];
   for (const it of state.itins) for (const l of it.legs) { lat.push(l.from.lat, l.to.lat); lon.push(l.from.lon, l.to.lon) }
-  for (const k of [...Object.values(STOPS), destStop()]) { lat.push(k.lat); lon.push(k.lon) }
+  for (const k of ends()) { lat.push(k.lat); lon.push(k.lon) }
   const pad = .03, now = Date.now();
   try {
     const d = await api('/map/trips', {
@@ -356,9 +363,12 @@ function renderFollow() {
 function stamp() { $('#stamp').textContent = 'Stand ' + fmt.format(new Date()) }
 
 function syncButtons() {
-  document.querySelectorAll('[data-dir]').forEach(b => b.setAttribute('aria-pressed', b.dataset.dir === state.dir));
-  document.querySelectorAll('[data-dest]').forEach(b => b.setAttribute('aria-pressed', b.dataset.dest === state.dest));
-  $('#customBtn').textContent = state.custom ? short(state.custom.name) : 'Andere …';
+  $('#fromName').textContent = short(state.from.name); $('#toName').textContent = short(state.to.name);
+  document.querySelectorAll('.slot').forEach(b => b.setAttribute('aria-expanded', b.dataset.slot === state.slot));
+  $('#quick').innerHTML = QUICK.map(([f, t], i) => {
+    const on = state.from.id === STOPS[f].id && state.to.id === STOPS[t].id || state.from.id === STOPS[t].id && state.to.id === STOPS[f].id;
+    return `<button class="chip" data-q="${i}" aria-pressed="${on}">${esc(STOPS[f].name)} ⇄ ${esc(STOPS[t].name)}</button>`;
+  }).join('');
 }
 
 // ---- events and timers ----
@@ -367,49 +377,63 @@ async function refreshAll(fit) {
   await Promise.all([loadVehicles(), loadTrip()]);
 }
 function changeRoute() {
-  store.set('dir', state.dir); store.set('dest', state.dest);
+  store.set('from', state.from); store.set('to', state.to); closeSearch();
   state.follow = null; state.trip = null; state.vehicles = []; routeLayer.clearLayers(); renderFollow();
   syncButtons(); $('#list').innerHTML = '<div class="msg">Verbindungen werden geladen …</div>'; refreshAll(true);
 }
-document.querySelectorAll('[data-dir]').forEach(b => b.addEventListener('click', () => { state.dir = b.dataset.dir; changeRoute() }));
-document.querySelectorAll('[data-dest]').forEach(b => b.addEventListener('click', () => {
-  if (b.dataset.dest === 'custom' && (!state.custom || state.dest === 'custom')) { openSearch(); return }
-  $('#searchBox').hidden = true; state.dest = b.dataset.dest; changeRoute();
-}));
+document.querySelectorAll('.slot').forEach(b => b.addEventListener('click', () => openSearch(b.dataset.slot)));
+$('#swap').addEventListener('click', () => { [state.from, state.to] = [state.to, state.from]; changeRoute() });
+$('#quick').addEventListener('click', e => {
+  const b = e.target.closest('.chip'); if (!b) return;
+  const [f, t] = QUICK[+b.dataset.q];
+  // tapping the active shortcut again flips the direction
+  if (b.getAttribute('aria-pressed') === 'true') [state.from, state.to] = [state.to, state.from];
+  else { state.from = STOPS[f]; state.to = STOPS[t] }
+  changeRoute();
+});
 
 // ---- stop search ----
 const km = (a, b) => Math.round(Math.hypot(a.lat - b.lat, (a.lon - b.lon) * Math.cos(a.lat * Math.PI / 180)) * 111);
-function showHits(list, title) {
-  $('#hits').innerHTML = (title ? `<div class="hint">${esc(title)}</div>` : '') + list.map((r, i) =>
-    `<button class="hit" data-h="${i}"><span>${esc(short(r.name))}</span><small>${km(r, STOPS.fd)} km</small></button>`).join('');
-  $('#hits')._list = list;
+function showHits(groups) {
+  const all = []; let html = '';
+  for (const [title, list] of groups) {
+    if (!list.length) continue;
+    if (title) html += `<div class="hint">${esc(title)}</div>`;
+    for (const r of list) { html += `<button class="hit" data-h="${all.length}"><span>${esc(short(r.name))}</span><small>${km(r, STOPS.fd)} km</small></button>`; all.push(r) }
+  }
+  $('#hits').innerHTML = html; $('#hits')._list = all;
 }
-function openSearch() {
-  const box = $('#searchBox'); box.hidden = !box.hidden;
-  if (box.hidden) return;
-  $('#q').value = ''; showHits(state.recent, state.recent.length ? 'Zuletzt gewählt' : ''); $('#q').focus();
+const favs = () => {
+  const f = Object.values(STOPS);
+  return [['Meine Stationen', f], ['Zuletzt gewählt', state.recent.filter(r => !f.some(x => x.id === r.id))]];
+};
+function closeSearch() { state.slot = null; $('#searchBox').hidden = true; syncButtons() }
+function openSearch(slot) {
+  if (state.slot === slot) { closeSearch(); return }
+  state.slot = slot; $('#searchBox').hidden = false; syncButtons();
+  $('#q').placeholder = (slot === 'from' ? 'Start' : 'Ziel') + ' suchen, z. B. Hauptwache';
+  $('#q').value = ''; showHits(favs()); $('#q').focus();
 }
 let qTimer, qSeq = 0;
 $('#q').addEventListener('input', () => {
   clearTimeout(qTimer); const text = $('#q').value.trim();
-  if (text.length < 3) { showHits(state.recent, state.recent.length ? 'Zuletzt gewählt' : ''); return }
+  if (text.length < 3) { showHits(favs()); return }
   qTimer = setTimeout(async () => {
     const seq = ++qSeq;
     try {
       const d = await api('/geocode', { text, type: 'STOP', place: `${STOPS.fd.lat},${STOPS.fd.lon}`, placeBias: 5 });
       if (seq !== qSeq) return;
       const hits = (d || []).slice(0, 8).map(r => ({ id: r.id, name: r.name, lat: r.lat, lon: r.lon }));
-      hits.length ? showHits(hits) : ($('#hits').innerHTML = '<div class="hint">Keine Haltestelle gefunden.</div>');
+      hits.length ? showHits([['', hits]]) : ($('#hits').innerHTML = '<div class="hint">Keine Haltestelle gefunden.</div>');
     } catch { $('#hits').innerHTML = '<div class="hint">Suche gerade nicht erreichbar.</div>' }
   }, 350);
 });
 $('#hits').addEventListener('click', e => {
   const b = e.target.closest('.hit'); if (!b) return;
   const stop = $('#hits')._list[+b.dataset.h];
-  state.custom = stop; state.dest = 'custom';
-  state.recent = [stop, ...state.recent.filter(r => r.id !== stop.id)].slice(0, 5);
-  store.set('custom', stop); store.set('recent', state.recent);
-  $('#searchBox').hidden = true; changeRoute();
+  state[state.slot] = stop;
+  if (!Object.values(STOPS).some(x => x.id === stop.id)) state.recent = [stop, ...state.recent.filter(r => r.id !== stop.id)].slice(0, 5);
+  store.set('recent', state.recent); changeRoute();
 });
 $('#refresh').addEventListener('click', () => refreshAll(false));
 $('#list').addEventListener('click', e => {
