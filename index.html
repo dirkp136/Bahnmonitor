@@ -150,7 +150,7 @@ const QUICK = [['fd', 'esb'], ['fd', 'hbf']];    // shortcuts, the swap button c
 const MAP_LINES = ['S3', 'S4', 'S5', 'RB15'];   // "Meine Linien": these plus lines from current connections
 const MAX_AREA = 0.3;                            // deg² of map view; larger views are not loaded (≈1 MB per request)
 const CATS = ['S-Bahn', 'Regionalzüge', 'Fernverkehr', 'U-Bahn', 'Straßenbahn'];
-const PLAN_EVERY = 120e3, LIVE_EVERY = 30e3, MAP_EVERY = 60e3;   // map data ≈ 250 KB per load, positions are interpolated in between   // /plan is the expensive endpoint, keep it rare
+const PLAN_EVERY = 120e3, LIVE_EVERY = 30e3, MAP_EVERY = 60e3;   // map data ≈ 250 KB per load, positions are interpolated in between
 const FALLBACK_COLORS = { S3: '#00a9a4', S4: '#e2001a', S5: '#95542a', RB15: '#7a7a7a' };
 
 // ---- helpers ----
