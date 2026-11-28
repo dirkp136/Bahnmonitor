@@ -1,0 +1,434 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bahnmonitor</title>
+<meta name="theme-color" content="#14181f">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: calm, factual commuter tool
+   IDEA: a platform display board next to a live line map
+   PICTURE: the live map with moving trains
+   COLOUR/TYPE: neutral ground, line colours from data, amber/red for delays; Hanken Grotesk
+   LAYOUT: controls, map, followed train, connection list */
+:root{color-scheme:light dark;
+  --bg:light-dark(#f4f5f7,#101318);--card:light-dark(#fff,#181c23);--ink:light-dark(#14181f,#e8eaee);
+  --muted:light-dark(#5d6470,#9aa1ad);--line:light-dark(#e1e4e9,#262b34);--acc:light-dark(#0b5fd7,#6aa8ff);
+  --ok:light-dark(#137a3e,#4cc77c);--warn:light-dark(#9a5b00,#f0b44c);--bad:light-dark(#b3261e,#ff7a70)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 "Hanken Grotesk",system-ui,sans-serif;overflow-x:clip}
+header{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px max(4vw,14px) 8px}
+h1{font-size:22px;font-weight:600;margin:0}
+.status{font-size:13px;color:var(--muted);display:flex;align-items:center;gap:8px}
+.status button{border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:8px;height:36px;padding:0 12px;font:inherit;cursor:pointer}
+.controls{display:flex;flex-wrap:wrap;gap:8px;padding:4px max(4vw,14px) 10px}
+.seg{display:flex;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:3px}
+.seg button{border:0;background:none;color:var(--ink);font:inherit;font-size:15px;height:38px;padding:0 14px;border-radius:7px;cursor:pointer}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.route{font-size:14px;color:var(--muted);padding:0 max(4vw,14px) 8px}
+#map{height:44vh;min-height:280px;border-block:1px solid var(--line)}
+.dark-tiles .leaflet-tile{filter:invert(1) hue-rotate(180deg) brightness(.85) contrast(.9)}
+.veh{display:flex;align-items:center;justify-content:center;font:600 11px/1 "Hanken Grotesk",sans-serif;color:#fff;border-radius:999px;border:2px solid #fff;box-shadow:0 1px 3px rgba(0,0,0,.35);white-space:nowrap;padding:0 5px;height:22px}
+.veh.me{height:28px;font-size:13px;padding:0 8px;border-color:#ffd400;border-width:3px;z-index:1000}
+.wrap{max-width:900px;margin:0 auto;padding:12px max(4vw,14px) 24px}
+h2{font-size:17px;font-weight:600;margin:16px 0 8px}
+.conn{display:block;width:100%;text-align:left;background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin-bottom:8px;font:inherit;cursor:pointer}
+.conn[aria-pressed=true]{border-color:var(--acc);box-shadow:0 0 0 1px var(--acc)}
+.r1{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.t{font-size:22px;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
+.d{font-size:14px;font-weight:600;white-space:nowrap}.d.ok{color:var(--ok)}.d.warn{color:var(--warn)}.d.bad{color:var(--bad)}
+.in{margin-left:auto;font-size:14px;color:var(--muted);white-space:nowrap}
+.r2{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:6px;font-size:14px;color:var(--muted)}
+.pill{display:inline-block;color:#fff;font-weight:600;font-size:13px;border-radius:6px;padding:1px 7px}
+.x{text-decoration:line-through}
+.follow{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+.fhead{display:flex;justify-content:space-between;gap:8px;align-items:baseline;flex-wrap:wrap}
+.fhead b{font-size:18px}
+.stops{list-style:none;margin:10px 0 0;padding:0}
+.stops li{display:grid;grid-template-columns:16px minmax(0,1fr) auto;gap:10px;align-items:center;padding:5px 0;font-size:15px}
+.dot{width:10px;height:10px;border-radius:50%;border:2px solid var(--muted);justify-self:center}
+.stops li.past{color:var(--muted)}.stops li.past .dot{background:var(--muted)}
+.stops li.mine{font-weight:600}.stops li.mine .dot{border-color:var(--acc);background:var(--acc)}
+.stops li.here{position:relative}.stops li.here .dot{border-color:#ffd400;background:#ffd400}
+.tm{font-variant-numeric:tabular-nums;white-space:nowrap;text-align:right}
+.msg{color:var(--muted);font-size:15px;padding:10px 0}
+.err{color:var(--bad)}
+#searchBox{padding:0 max(4vw,14px) 10px}
+#q{width:100%;max-width:520px;height:44px;font:inherit;font-size:16px;padding:0 12px;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink)}
+#q:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+.hits{max-width:520px;margin-top:6px;display:grid;gap:4px}
+.hit{display:flex;justify-content:space-between;gap:10px;width:100%;min-height:44px;text-align:left;background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:8px 12px;font:inherit;cursor:pointer}
+.hit small{color:var(--muted);white-space:nowrap}
+.hint{font-size:13px;color:var(--muted);margin:6px 0 2px}
+footer{font-size:13px;color:var(--muted);padding:8px max(4vw,14px) 28px;max-width:900px;margin:0 auto}
+footer a{color:inherit}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Bahnmonitor</h1>
+  <div class="status"><span id="stamp">lädt …</span><button id="refresh" aria-label="Aktualisieren">Aktualisieren</button></div>
+</header>
+<div class="controls">
+  <div class="seg" role="group" aria-label="Richtung">
+    <button data-dir="hin">Hin</button><button data-dir="rueck">Zurück</button>
+  </div>
+  <div class="seg" role="group" aria-label="Ziel">
+    <button data-dest="esb">Eschborn Süd</button><button data-dest="hbf">Frankfurt Hbf</button><button data-dest="custom" id="customBtn">Andere …</button>
+  </div>
+</div>
+<div id="searchBox" hidden>
+  <input id="q" type="search" placeholder="Haltestelle suchen, z. B. Hauptwache" autocomplete="off" aria-label="Haltestelle suchen">
+  <div class="hits" id="hits"></div>
+</div>
+<div class="route" id="routeLabel"></div>
+<div id="map" role="region" aria-label="Live-Karte"></div>
+<main class="wrap">
+  <section id="followBox" hidden></section>
+  <h2>Nächste Verbindungen</h2>
+  <div id="list"><div class="msg">Verbindungen werden geladen …</div></div>
+</main>
+<footer>
+  Positionen sind aus Echtzeit-Fahrzeiten zwischen den Halten geschätzt, kein GPS.
+  Daten: <a href="https://transitous.org/sources/" target="_blank" rel="noopener">Transitous und dessen Quellen</a>
+  (u. a. DELFI), Karte © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap-Mitwirkende</a>.
+  Privates, nicht kommerzielles Projekt · Kontakt: <span id="contact"></span>
+</footer>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+{
+// ---- configuration ----
+const CONTACT = 'dirkpenne.de';           // shown in footer, required by Transitous usage policy
+const API = 'https://api.transitous.org/api/v1';
+const STOPS = {
+  fd:  { id: 'de-DELFI_de:06434:4303', name: 'Friedrichsdorf', lat: 50.25249, lon: 8.644776 },
+  esb: { id: 'de-DELFI_de:06436:2299', name: 'Eschborn Süd', lat: 50.133564, lon: 8.578487 },
+  hbf: { id: 'de-DELFI_de:06412:10', name: 'Frankfurt Hbf', lat: 50.106293, lon: 8.661961 },
+};
+const MAP_LINES = ['S3', 'S4', 'S5', 'RB15'];   // always shown on the map, plus lines from current connections
+const PLAN_EVERY = 120e3, LIVE_EVERY = 30e3;   // /plan is the expensive endpoint, keep it rare
+const FALLBACK_COLORS = { S3: '#00a9a4', S4: '#e2001a', S5: '#95542a', RB15: '#7a7a7a' };
+
+// ---- helpers ----
+const $ = s => document.querySelector(s);
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmt = new Intl.DateTimeFormat('de-DE', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin' });
+const hm = iso => iso ? fmt.format(new Date(iso)) : '–';
+const ms = iso => iso ? Date.parse(iso) : NaN;
+const delayMin = (rt, sched) => (rt && sched) ? Math.round((ms(rt) - ms(sched)) / 60000) : 0;
+const short = n => String(n || '').replace(/^Frankfurt \(Main\) /, 'F-').replace(/ Bahnhof$/, '').replace(/ \(Taunus\)/, '');
+const store = { get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d } catch { return d } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)) } catch {} } };
+
+async function api(path, params) {
+  const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 15000);
+  try {
+    const r = await fetch(API + path + '?' + new URLSearchParams(params), { signal: ctl.signal });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return await r.json();
+  } finally { clearTimeout(t) }
+}
+
+function decode(str, precision) {
+  let i = 0, lat = 0, lng = 0; const f = 10 ** precision, out = [];
+  while (i < str.length) {
+    for (let k = 0; k < 2; k++) {
+      let sh = 0, res = 0, b;
+      do { b = str.charCodeAt(i++) - 63; res |= (b & 31) << sh; sh += 5 } while (b >= 32);
+      const v = (res & 1) ? ~(res >> 1) : (res >> 1);
+      if (k === 0) lat += v; else lng += v;
+    }
+    out.push([lat / f, lng / f]);
+  }
+  return out;
+}
+function withCum(pts) {
+  const cum = [0];
+  for (let i = 1; i < pts.length; i++) {
+    const [a, b] = pts[i - 1], [c, d] = pts[i], k = Math.cos(a * Math.PI / 180);
+    cum.push(cum[i - 1] + Math.hypot(c - a, (d - b) * k));
+  }
+  return { pts, cum };
+}
+function along({ pts, cum }, f) {
+  if (pts.length < 2) return pts[0];
+  const L = cum[cum.length - 1] * Math.min(1, Math.max(0, f));
+  let i = 1; while (i < cum.length - 1 && cum[i] < L) i++;
+  const seg = cum[i] - cum[i - 1] || 1, p = (L - cum[i - 1]) / seg;
+  return [pts[i - 1][0] + (pts[i][0] - pts[i - 1][0]) * p, pts[i - 1][1] + (pts[i][1] - pts[i - 1][1]) * p];
+}
+
+// ---- state ----
+const state = {
+  dir: store.get('dir', new Date().getHours() < 13 ? 'hin' : 'rueck'),
+  dest: store.get('dest', 'esb'),
+  custom: store.get('custom', null), recent: store.get('recent', []),
+  itins: [], follow: null, vehicles: [], colors: { ...FALLBACK_COLORS }, text: { S4: '#000' }, trip: null, error: '',
+};
+const destStop = () => state.dest === 'custom' ? state.custom : STOPS[state.dest];
+const ends = () => state.dir === 'hin' ? [STOPS.fd, destStop()] : [destStop(), STOPS.fd];
+if (state.dest === 'custom' && !state.custom) state.dest = 'esb';
+
+// ---- map ----
+const map = L.map('map', { zoomControl: false, attributionControl: true }).setView([50.17, 8.62], 11);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 18, attribution: '© OpenStreetMap' }).addTo(map);
+const dark = matchMedia('(prefers-color-scheme: dark)');
+const applyDark = () => { const t = document.documentElement.dataset.theme; $('#map').classList.toggle('dark-tiles', t ? t === 'dark' : dark.matches) };
+applyDark(); dark.addEventListener('change', applyDark);
+const routeLayer = L.layerGroup().addTo(map), vehLayer = L.layerGroup().addTo(map);
+const markers = new Map();
+
+function fitRoute() {
+  const [a, b] = ends();
+  map.fitBounds(L.latLngBounds([[a.lat, a.lon], [b.lat, b.lon], [50.1246, 8.607]]), { padding: [30, 30] });
+}
+
+function drawFollow() {
+  routeLayer.clearLayers();
+  const it = state.follow; if (!it) return;
+  const bounds = [];
+  for (const l of it.legs) {
+    if (!l.legGeometry) continue;
+    const pts = decode(l.legGeometry.points, l.legGeometry.precision ?? 7);
+    const transit = l.mode !== 'WALK';
+    L.polyline(pts, { color: transit ? colorOf(l.routeShortName, l.routeColor) : '#888', weight: transit ? 6 : 3, opacity: .85, dashArray: transit ? null : '4 6' }).addTo(routeLayer);
+    bounds.push(...pts);
+    if (transit) for (const s of [l.from, l.to]) L.circleMarker([s.lat, s.lon], { radius: 6, color: '#fff', weight: 2, fillColor: '#14181f', fillOpacity: 1 }).bindTooltip(short(s.name)).addTo(routeLayer);
+  }
+  if (bounds.length) map.fitBounds(bounds, { padding: [30, 30] });
+}
+
+function colorOf(name, hex, txt) {
+  if (hex && name && !state.colors[name + '!']) { state.colors[name] = '#' + hex; state.colors[name + '!'] = 1; if (txt) state.text[name] = '#' + txt }
+  return state.colors[name] || '#444';
+}
+const pill = (name, hex, txt) => `<span class="pill" style="background:${colorOf(name, hex, txt)};color:${state.text[name] || '#fff'}">${esc(name)}</span>`;
+
+function placeVehicles(again) {
+  if (!again) state.vehicles = state.vehicles.filter(v => !v.ghost);
+  const now = Date.now(), mine = new Set((state.follow?.legs || []).map(l => l.tripId).filter(Boolean));
+  const seen = new Set();
+  for (const v of state.vehicles) {
+    const segs = v.segs; let pos, delay = 0;
+    const cur = segs.find(s => s.dep <= now && now <= s.arr);
+    if (cur) { pos = along(cur.geo, (now - cur.dep) / (cur.arr - cur.dep)); delay = cur.delay }
+    else if (now < segs[0].dep) { pos = segs[0].geo.pts[0]; delay = segs[0].delay }
+    else { const last = segs[segs.length - 1]; pos = last.geo.pts[last.geo.pts.length - 1]; delay = last.delay }
+    if (!pos) continue;
+    seen.add(v.id);
+    const me = mine.has(v.id), html = esc(v.name) + (delay > 0 ? ' +' + delay : '');
+    let m = markers.get(v.id);
+    const icon = () => L.divIcon({ className: '', html: `<div class="veh${me ? ' me' : ''}" style="background:${colorOf(v.name)};color:${state.text[v.name] || '#fff'}">${html}</div>`, iconSize: null, iconAnchor: [me ? 22 : 16, me ? 14 : 11] });
+    if (!m) { m = L.marker(pos, { icon: icon(), zIndexOffset: me ? 1000 : 0 }).addTo(vehLayer); m._key = html + me; markers.set(v.id, m) }
+    else { m.setLatLng(pos); if (m._key !== html + me) { m.setIcon(icon()); m.setZIndexOffset(me ? 1000 : 0); m._key = html + me } }
+    m.bindTooltip(`${esc(v.name)} → ${esc(short(v.headTo))}${delay > 0 ? ` · +${delay} min` : ''}${v.rt ? '' : ' · Fahrplan'}`);
+  }
+  const td = state.trip?.data;
+  if (td && mine.has(td.tripId) && !seen.has(td.tripId)) {
+    const st = [td.from, ...(td.intermediateStops || []), td.to];
+    let k = -1; st.forEach((s, i) => { if (ms(s.arrival || s.departure) <= now) k = i });
+    let pos;
+    if (k < 0) pos = [st[0].lat, st[0].lon];
+    else if (k >= st.length - 1 || ms(st[k].departure) > now) pos = [st[k].lat, st[k].lon];
+    else { const a = st[k], b = st[k + 1], f = (now - ms(a.departure)) / (ms(b.arrival) - ms(a.departure)); pos = [a.lat + (b.lat - a.lat) * f, a.lon + (b.lon - a.lon) * f] }
+    state.vehicles.push({ id: td.tripId, name: td.routeShortName, segs: [{ dep: now, arr: now + 1, delay: 0, geo: { pts: [pos], cum: [0] } }], rt: td.realTime, headTo: td.headsign, ghost: true });
+    return placeVehicles(true);
+  }
+  for (const [id, m] of markers) if (!seen.has(id)) { vehLayer.removeLayer(m); markers.delete(id) }
+}
+
+// ---- data loading ----
+async function loadPlan() {
+  const [a, b] = ends();
+  $('#routeLabel').textContent = `${a.name} → ${b.name}`;
+  try {
+    const d = await api('/plan', { fromPlace: a.id, toPlace: b.id, time: new Date().toISOString(), numItineraries: 6 });
+    state.itins = (d.itineraries || []).filter(it => ms(it.endTime) > Date.now() - 60e3);
+    state.error = '';
+    for (const it of state.itins) for (const l of it.legs) if (l.routeShortName) colorOf(l.routeShortName, l.routeColor, l.routeTextColor);
+    if (state.follow) {
+      const key = state.follow.legs.find(l => l.tripId)?.tripId;
+      state.follow = state.itins.find(it => it.legs.some(l => l.tripId === key)) || state.follow;
+    }
+  } catch (e) { state.error = 'Transitous nicht erreichbar (' + e.message + ').' }
+  renderList(); stamp();
+}
+
+async function loadVehicles() {
+  const lines = new Set(MAP_LINES); for (const it of state.itins) for (const l of it.legs) if (l.routeShortName) lines.add(l.routeShortName);
+  if (!lines.size) return;
+  const lat = [], lon = [];
+  for (const it of state.itins) for (const l of it.legs) { lat.push(l.from.lat, l.to.lat); lon.push(l.from.lon, l.to.lon) }
+  for (const k of [...Object.values(STOPS), destStop()]) { lat.push(k.lat); lon.push(k.lon) }
+  const pad = .03, now = Date.now();
+  try {
+    const d = await api('/map/trips', {
+      min: `${Math.min(...lat) - pad},${Math.min(...lon) - pad}`, max: `${Math.max(...lat) + pad},${Math.max(...lon) + pad}`,
+      startTime: new Date(now).toISOString(), endTime: new Date(now + 2 * LIVE_EVERY).toISOString(), zoom: 14,
+    });
+    const by = new Map();
+    for (const s of d) {
+      const t = s.trips?.[0]; if (!t || !lines.has(t.routeShortName) || s.mode === 'BUS') continue;
+      const v = by.get(t.tripId) || { id: t.tripId, name: t.routeShortName, segs: [], rt: s.realTime, headTo: s.to.name };
+      v.segs.push({ dep: ms(s.departure), arr: ms(s.arrival), delay: delayMin(s.departure, s.scheduledDeparture), geo: withCum(decode(s.polyline, 5)) });
+      v.headTo = s.to.name; by.set(t.tripId, v);
+    }
+    state.vehicles = [...by.values()].map(v => (v.segs.sort((a, b) => a.dep - b.dep), v));
+    placeVehicles(); stamp();
+  } catch (e) { /* keep last positions */ }
+}
+
+async function loadTrip() {
+  const it = state.follow; if (!it) return;
+  const now = Date.now();
+  const leg = it.legs.find(l => l.tripId && ms(l.endTime) > now) || it.legs.filter(l => l.tripId).pop();
+  if (!leg) return;
+  try {
+    const d = await api('/trip', { tripId: leg.tripId });
+    state.trip = { leg, data: d.legs?.[0] };
+  } catch (e) { state.trip = { leg, error: e.message } }
+  renderFollow(); placeVehicles();
+}
+
+// ---- rendering ----
+function renderList() {
+  const el = $('#list');
+  if (state.error) { el.innerHTML = `<div class="msg err">${esc(state.error)}</div>`; return }
+  if (!state.itins.length) { el.innerHTML = '<div class="msg">Keine Verbindungen gefunden.</div>'; return }
+  const now = Date.now();
+  el.innerHTML = state.itins.map((it, i) => {
+    const tl = it.legs.filter(l => l.mode !== 'WALK'), f = tl[0], z = tl[tl.length - 1];
+    const dd = delayMin(f.startTime, f.scheduledStartTime), da = delayMin(z.endTime, z.scheduledEndTime);
+    const cancelled = it.legs.some(l => l.cancelled);
+    const mins = Math.round((ms(f.startTime) - now) / 60000);
+    const changes = tl.slice(1).map((l, k) => `Umstieg ${esc(short(l.from.name))} (${Math.round((ms(l.startTime) - ms(tl[k].endTime)) / 60000)} min)`);
+    const sel = state.follow && it.legs.some(l => l.tripId && state.follow.legs.some(m => m.tripId === l.tripId));
+    const dCls = x => x >= 5 ? 'bad' : x > 0 ? 'warn' : 'ok';
+    return `<button class="conn" data-i="${i}" aria-pressed="${!!sel}">
+      <div class="r1"><span class="t${cancelled ? ' x' : ''}">${hm(f.scheduledStartTime)}</span>
+        ${f.realTime ? `<span class="d ${dCls(dd)}">${dd > 0 ? '+' + dd : 'pünktlich'}</span>` : ''}
+        <span>→</span><span class="t">${hm(z.endTime)}</span>${da > 0 ? `<span class="d ${dCls(da)}">+${da}</span>` : ''}
+        <span class="in">${cancelled ? '<b class="d bad">fällt aus</b>' : mins > 0 ? 'in ' + mins + ' min' : 'unterwegs'}</span></div>
+      <div class="r2">${tl.map(l => pill(l.routeShortName || l.mode, l.routeColor, l.routeTextColor)).join(' › ')}
+        <span>${Math.round(it.duration / 60)} min</span>${changes.length ? '· ' + changes.join(' · ') : ''}
+        ${f.from.track ? `· Gl. ${esc(f.from.track)}` : ''}${tl.some(l => !l.realTime) ? ' · teils nur Fahrplan' : ''}</div>
+    </button>`;
+  }).join('');
+}
+
+function renderFollow() {
+  const box = $('#followBox'), t = state.trip;
+  if (!state.follow || !t) { box.hidden = true; return }
+  box.hidden = false;
+  if (t.error || !t.data) { box.innerHTML = `<div class="follow"><div class="msg err">Fahrtverlauf nicht verfügbar.</div></div>`; return }
+  const l = t.data, now = Date.now();
+  const all = [l.from, ...(l.intermediateStops || []), l.to];
+  const myFrom = t.leg.from.stopId, myTo = t.leg.to.stopId;
+  const i0 = all.findIndex(s => s.stopId === myFrom), i1 = all.findIndex(s => s.stopId === myTo);
+  const stops = (i0 >= 0 && i1 > i0) ? all.slice(i0, i1 + 1) : all;
+  let lastPast = -1;
+  stops.forEach((s, i) => { if (ms(s.departure || s.arrival) <= now) lastPast = i });
+  const target = stops.find(s => s.stopId === myTo) || l.to;
+  const etaMin = Math.round((ms(target.arrival) - now) / 60000);
+  const where = lastPast < 0 ? `Abfahrt ${hm(stops[0].departure)} in ${esc(short(stops[0].name))}`
+    : lastPast >= stops.length - 1 ? 'Fahrt beendet'
+    : ms(stops[lastPast].departure) > now || !stops[lastPast].departure ? `steht in ${esc(short(stops[lastPast].name))}`
+    : `zwischen ${esc(short(stops[lastPast].name))} und ${esc(short(stops[lastPast + 1].name))}`;
+  box.innerHTML = `<div class="follow">
+    <div class="fhead"><b>${pill(l.routeShortName, l.routeColor, l.routeTextColor)} → ${esc(short(l.headsign))}</b>
+      <span class="d ${etaMin >= 0 ? '' : 'ok'}">${etaMin >= 0 ? `${esc(short(target.name))} in ${etaMin} min` : ''}</span></div>
+    <div class="msg" style="padding:4px 0 0">${where}${l.realTime ? '' : ' · nur Fahrplandaten'}</div>
+    <ul class="stops">${stops.map((s, i) => {
+      const sched = s.scheduledArrival || s.scheduledDeparture, rt = s.arrival || s.departure, dl = delayMin(rt, sched);
+      const cls = [i <= lastPast ? 'past' : '', i === lastPast ? 'here' : '', (s.stopId === myFrom || s.stopId === myTo) ? 'mine' : ''].join(' ');
+      return `<li class="${cls}"><span class="dot"></span><span>${esc(short(s.name))}${s.cancelled ? ' <span class="d bad">entfällt</span>' : ''}${s.track ? ` · Gl. ${esc(s.track)}` : ''}</span>
+        <span class="tm">${hm(sched)}${dl > 0 ? ` <span class="d ${dl >= 5 ? 'bad' : 'warn'}">+${dl}</span>` : ''}</span></li>`;
+    }).join('')}</ul></div>`;
+}
+
+function stamp() { $('#stamp').textContent = 'Stand ' + fmt.format(new Date()) }
+
+function syncButtons() {
+  document.querySelectorAll('[data-dir]').forEach(b => b.setAttribute('aria-pressed', b.dataset.dir === state.dir));
+  document.querySelectorAll('[data-dest]').forEach(b => b.setAttribute('aria-pressed', b.dataset.dest === state.dest));
+  $('#customBtn').textContent = state.custom ? short(state.custom.name) : 'Andere …';
+}
+
+// ---- events and timers ----
+async function refreshAll(fit) {
+  await loadPlan(); if (fit && !state.follow) fitRoute();
+  await Promise.all([loadVehicles(), loadTrip()]);
+}
+function changeRoute() {
+  store.set('dir', state.dir); store.set('dest', state.dest);
+  state.follow = null; state.trip = null; state.vehicles = []; routeLayer.clearLayers(); renderFollow();
+  syncButtons(); $('#list').innerHTML = '<div class="msg">Verbindungen werden geladen …</div>'; refreshAll(true);
+}
+document.querySelectorAll('[data-dir]').forEach(b => b.addEventListener('click', () => { state.dir = b.dataset.dir; changeRoute() }));
+document.querySelectorAll('[data-dest]').forEach(b => b.addEventListener('click', () => {
+  if (b.dataset.dest === 'custom' && (!state.custom || state.dest === 'custom')) { openSearch(); return }
+  $('#searchBox').hidden = true; state.dest = b.dataset.dest; changeRoute();
+}));
+
+// ---- stop search ----
+const km = (a, b) => Math.round(Math.hypot(a.lat - b.lat, (a.lon - b.lon) * Math.cos(a.lat * Math.PI / 180)) * 111);
+function showHits(list, title) {
+  $('#hits').innerHTML = (title ? `<div class="hint">${esc(title)}</div>` : '') + list.map((r, i) =>
+    `<button class="hit" data-h="${i}"><span>${esc(short(r.name))}</span><small>${km(r, STOPS.fd)} km</small></button>`).join('');
+  $('#hits')._list = list;
+}
+function openSearch() {
+  const box = $('#searchBox'); box.hidden = !box.hidden;
+  if (box.hidden) return;
+  $('#q').value = ''; showHits(state.recent, state.recent.length ? 'Zuletzt gewählt' : ''); $('#q').focus();
+}
+let qTimer, qSeq = 0;
+$('#q').addEventListener('input', () => {
+  clearTimeout(qTimer); const text = $('#q').value.trim();
+  if (text.length < 3) { showHits(state.recent, state.recent.length ? 'Zuletzt gewählt' : ''); return }
+  qTimer = setTimeout(async () => {
+    const seq = ++qSeq;
+    try {
+      const d = await api('/geocode', { text, type: 'STOP', place: `${STOPS.fd.lat},${STOPS.fd.lon}`, placeBias: 5 });
+      if (seq !== qSeq) return;
+      const hits = (d || []).slice(0, 8).map(r => ({ id: r.id, name: r.name, lat: r.lat, lon: r.lon }));
+      hits.length ? showHits(hits) : ($('#hits').innerHTML = '<div class="hint">Keine Haltestelle gefunden.</div>');
+    } catch { $('#hits').innerHTML = '<div class="hint">Suche gerade nicht erreichbar.</div>' }
+  }, 350);
+});
+$('#hits').addEventListener('click', e => {
+  const b = e.target.closest('.hit'); if (!b) return;
+  const stop = $('#hits')._list[+b.dataset.h];
+  state.custom = stop; state.dest = 'custom';
+  state.recent = [stop, ...state.recent.filter(r => r.id !== stop.id)].slice(0, 5);
+  store.set('custom', stop); store.set('recent', state.recent);
+  $('#searchBox').hidden = true; changeRoute();
+});
+$('#refresh').addEventListener('click', () => refreshAll(false));
+$('#list').addEventListener('click', e => {
+  const b = e.target.closest('.conn'); if (!b) return;
+  const it = state.itins[+b.dataset.i];
+  const same = state.follow && it.legs.some(l => l.tripId && state.follow.legs.some(m => m.tripId === l.tripId));
+  state.follow = same ? null : it; state.trip = null;
+  renderList(); drawFollow(); renderFollow(); placeVehicles();
+  if (state.follow) { loadTrip(); $('#map').scrollIntoView({ behavior: 'smooth' }) } else fitRoute();
+});
+const visible = () => document.visibilityState === 'visible';
+setInterval(() => visible() && loadPlan(), PLAN_EVERY);
+setInterval(() => { if (visible()) { loadVehicles(); loadTrip() } }, LIVE_EVERY);
+setInterval(() => visible() && placeVehicles(), 1000);
+setInterval(() => visible() && renderList(), 30e3);
+document.addEventListener('visibilitychange', () => visible() && refreshAll(false));
+$('#contact').textContent = CONTACT;
+syncButtons(); refreshAll(true);
+}
+</script>
+</body>
+</html>
